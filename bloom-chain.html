@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<title>Bloom Chain</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; }
+  body {
+    font-family: Georgia, "Times New Roman", serif;
+    background: #f4f1ea;
+    overflow: hidden;
+    touch-action: none;
+  }
+  #canvas-container {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #ui {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    font-size: 14px;
+    color: #5a4a3a;
+    text-shadow: 0 1px 2px rgba(255,255,255,0.8);
+  }
+  #title {
+    position: fixed;
+    top: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    font-size: 28px;
+    font-weight: 400;
+    color: #5a4a3a;
+    text-shadow: 0 1px 2px rgba(255,255,255,0.8);
+    letter-spacing: -0.5px;
+  }
+  button {
+    background: rgba(255,255,255,0.35);
+    border: 1px solid rgba(255,255,255,0.5);
+    backdrop-filter: blur(4px);
+    border-radius: 20px;
+    padding: 10px 20px;
+    font-family: Georgia, serif;
+    font-size: 14px;
+    color: #5a4a3a;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+  }
+  button:hover {
+    background: rgba(255,255,255,0.55);
+    border-color: rgba(255,255,255,0.7);
+  }
+  button:active {
+    transform: translateX(-50%) scale(0.96);
+  }
+  #hint {
+    font-size: 12px;
+    opacity: 0.7;
+  }
+  @media (max-width: 600px) {
+    #title { font-size: 22px; top: 16px; }
+    #ui { bottom: 16px; font-size: 13px; }
+    button { padding: 8px 16px; }
+  }
+</style>
+</head>
+<body>
+<div id="title">Bloom Chain</div>
+<div id="canvas-container">
+  <canvas id="canvas"></canvas>
+</div>
+<div id="ui">
+  <span id="hint">Click anywhere to plant a seed</span>
+  <button id="clearBtn">Clear</button>
+</div>
+
+<script>
+"use strict";
+
+/* ==================== CONFIG ==================== */
+const CONFIG = {
+  NUM_BUDS: 80,
+  POLLEN_PER_BLOOM: 32,
+  BLOOM_LIFETIME: 5.0,          // seconds
+  BLOOM_MAX_RADIUS: 24,
+  BUD_DETECT_RADIUS: 20,        // pollen-bud collision radius
+  BUD_GROWTH_TIME: 1.6,         // how long swell takes
+  WIND_SPEED: 0.18,
+  WIND_SHIFT_SPEED: 0.15,       // radians/sec for wind sine drift
+  DRAG: 0.985,
+  UPWARD_DRIFT: -0.06,
+  POLLEN_LIFETIME: 4.0,         // seconds
+  PARTICLE_POOL_SIZE: 512,
+  COLORS: [
+    { c1: '#FFB6C1', c2: '#FF69B4' }, // rose / hot-pink
+    { c1: '#E6E6FA', c2: '#DA70D6' }, // lavender / orchid
+    { c1: '#FFDAB9', c2: '#FFA07A' }, // peach / light-salmon
+    { c1: '#98FB98', c2: '#32CD32' }, // mint / lime-green
+    { c1: '#ADD8E6', c2: '#87CEEB' }, // light-blue
+    { c1: '#FFE4B5', c2: '#FFD580' }  // warm
+  ],
+  PAPER_COLORS: ['#f4f1ea', '#f0eee3', '#ece9de', '#f2efe8']
+};
+
+/* ==================== STATE ==================== */
+const state = {
+  canvas: null,
+  ctx: null,
+  width: 0,
+  height: 0,
+  dpr: 1,
+  buds: [],
+  blooms: [],
+  pollen: [],
+  pollenPool: [],
+  windX: 0,
+  windY: 0,
+  windAngle: 0
+};
+
+/* ==================== DATA CLASSES ==================== */
+
+// Dormant bud — a dark-green speck waiting to be triggered
+class Bud {
+  constructor(x, y) {
+    this.x = x;
+    this.y = y;
+    this.triggered = false;
+    this.growth = 0;
+    this.baseSize = 2 + Math.random() * 1.5;
+    this.color = `hsl(${35 + Math.random() * 10}, 50%, ${40 + Math.random() * 10}%)`;
+  }
+  update(dt) {
+    if (this.triggered && this.growth < 1) {
+      this.growth += dt / CONFIG.BUD_GROWTH_TIME;
+      if (this.growth > 1) this.growth = 1;
+    }
+  }
+  render(ctx, dpr) {
+    if (this.triggered) {
+      const swell = this.growth * 2.5;
+      const alpha = 0.3 + this.growth * 0.5;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#8FBC8F';
+      ctx.beginPath();
+      ctx.arc(this.x * dpr, this.y * dpr, (this.baseSize + swell) * dpr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.arc(this.x * dpr, this.y * dpr, this.baseSize * dpr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+// Active bloom — a soft gradient flower that ages and releases pollen
+class Bloom {
+  constructor(x, y, colorIdx) {
+    this.x = x;
+    this.y = y;
+    this.colorIdx = colorIdx;
+    this.age = 0;
+    this.radius = 1;
+    this.targetRadius = CONFIG.BLOOM_MAX_RADIUS;
+    this.petalCount = 6 + Math.floor(Math.random() * 6);
+    this.rotation = Math.random() * Math.PI * 2;
+    this.released = false;
+  }
+  releasePollen() {
+    if (this.released) return;
+    this.released = true;
+    const colorIdx = this.colorIdx;
+    for (let i = 0; i < CONFIG.POLLEN_PER_BLOOM; i++) {
+      const p = state.pollenPool.length > 0
+        ? state.pollenPool.pop()
+        : new PollenParticle();
+      const angle = (i / CONFIG.POLLEN_PER_BLOOM) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+      const speed = 1.2 + Math.random() * 2.2;
+      p.x = this.x;
+      p.y = this.y;
+      p.vx = Math.cos(angle) * speed;
+      p.vy = Math.sin(angle) * speed;
+      p.life = 0;
+      p.colorIdx = colorIdx;
+      state.pollen.push(p);
+    }
+  }
+  update(dt) {
+    this.age += dt;
+    this.rotation += dt * 0.3;
+    // Grow to max, hold briefly, then decay
+    const growPhase = 0.8;
+    const holdPhase = 0.7;
+    if (this.age < growPhase) {
+      this.radius = (this.age / growPhase) * this.targetRadius;
+    } else if (this.age < growPhase + holdPhase) {
+      this.radius = this.targetRadius;
+    } else {
+      const decayStart = growPhase + holdPhase;
+      const decayT = (this.age - decayStart) / (CONFIG.BLOOM_LIFETIME - decayStart);
+      this.radius = this.targetRadius * (1 - decayT * 0.6);
+    }
+    this.releasePollen();
+  }
+  isDead() {
+    return this.age >= CONFIG.BLOOM_LIFETIME;
+  }
+  render(ctx, dpr) {
+    const colors = CONFIG.COLORS[this.colorIdx];
+    const ageRatio = Math.min(this.age / CONFIG.BLOOM_LIFETIME, 1);
+    const fadeAlpha = ageRatio < 0.8 ? 1 : 1 - (ageRatio - 0.8) / 0.4;
+    const r = this.radius;
+    const x = this.x * dpr;
+    const y = this.y * dpr;
+    const rad = r * dpr;
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, fadeAlpha * 0.9);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.translate(x, y);
+    ctx.rotate(this.rotation);
+
+    // Center glow — semi-transparent so colors show through
+    const grad = ctx.createRadialGradient(0, 0, rad * 0.1, 0, 0, rad);
+    grad.addColorStop(0, colors.c2);
+    grad.addColorStop(0.5, colors.c1);
+    grad.addColorStop(1, colors.c2);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, rad, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Petals
+    for (let i = 0; i < this.petalCount; i++) {
+      ctx.save();
+      ctx.rotate((i / this.petalCount) * Math.PI * 2);
+      const pg = ctx.createRadialGradient(0, -rad * 0.3, rad * 0.2, 0, -rad * 0.3, rad * 0.9);
+      pg.addColorStop(0, colors.c2);
+      pg.addColorStop(1, colors.c1);
+      ctx.fillStyle = pg;
+      ctx.beginPath();
+      ctx.ellipse(0, -rad * 0.35, rad * 0.22, rad * 0.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+}
+
+// Pollen particle — lightweight, pooled
+class PollenParticle {
+  constructor() {
+    this.reset();
+  }
+  reset() {
+    this.x = 0; this.y = 0;
+    this.vx = 0; this.vy = 0;
+    this.life = 0; this.colorIdx = 0;
+  }
+}
+
+/* ==================== INITIALIZATION ==================== */
+
+function init() {
+  state.canvas = document.getElementById('canvas');
+  state.ctx = state.canvas.getContext('2d');
+  resize();
+
+  // Populate pollen pool
+  for (let i = 0; i < CONFIG.PARTICLE_POOL_SIZE; i++) {
+    state.pollenPool.push(new PollenParticle());
+  }
+
+  scatterBuds();
+
+  // Handle resize
+  window.addEventListener('resize', resize);
+
+  // Input handling — unified touch & mouse
+  const container = state.canvas.parentElement;
+  container.addEventListener('mousedown', onPointerDown);
+  container.addEventListener('touchstart', onPointerDown, { passive: false });
+  container.addEventListener('mousemove', onPointerMove);
+  container.addEventListener('touchmove', onPointerMove, { passive: false });
+  container.addEventListener('mouseup', onPointerUp);
+  container.addEventListener('mouseleave', onPointerUp);
+  container.addEventListener('touchend', onPointerUp);
+
+  document.getElementById('clearBtn').addEventListener('click', resetScene);
+
+  // Hide address bar on mobile
+  window.scrollTo(0, 1);
+
+  lastLoop = performance.now();
+  requestAnimationFrame(mainLoop);
+}
+
+function resize() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  state.width = w;
+  state.height = h;
+  state.dpr = window.devicePixelRatio || 1;
+  state.canvas.width = w * state.dpr;
+  state.canvas.height = h * state.dpr;
+  state.canvas.style.width = w + 'px';
+  state.canvas.style.height = h + 'px';
+}
+
+/* ==================== SCENE MANAGEMENT ==================== */
+
+function scatterBuds() {
+  state.buds = [];
+  const margin = 60;
+  const cols = Math.floor((state.width - margin * 2) / 90);
+  const rows = Math.floor((state.height - margin * 2) / 90);
+  const count = CONFIG.NUM_BUDS;
+  const used = new Set();
+
+  for (let i = 0; i < count; i++) {
+    let x, y, key;
+    let attempts = 0;
+    do {
+      const col = Math.floor(Math.random() * cols);
+      const row = Math.floor(Math.random() * rows);
+      key = col + ',' + row;
+      x = margin + col * 90 + Math.random() * 50;
+      y = margin + row * 90 + Math.random() * 50;
+      attempts++;
+    } while ((used.has(key) && attempts < 50) || (x < margin || x > state.width - margin || y < margin || y > state.height - margin));
+    used.add(key);
+    state.buds.push(new Bud(x, y));
+  }
+}
+
+function resetScene() {
+  state.blooms = [];
+  state.pollen = [];
+  // Return pollen particles to pool
+  while (state.pollen.length > 0) {
+    const p = state.pollen.pop();
+    p.reset();
+    state.pollenPool.push(p);
+  }
+  // Reset buds
+  state.buds.forEach(b => { b.triggered = false; b.growth = 0; });
+  // If no buds, scatter again
+  if (state.buds.length === 0) scatterBuds();
+  state.windAngle = 0;
+}
+
+/* ==================== INPUT HANDLING ==================== */
+
+let pointerDown = false;
+
+function getCanvasPos(evt) {
+  const rect = state.canvas.getBoundingClientRect();
+  let clientX, clientY;
+  if (evt.touches && evt.touches[0]) {
+    clientX = evt.touches[0].clientX;
+    clientY = evt.touches[0].clientY;
+  } else if (evt.changedTouches && evt.changedTouches[0]) {
+    clientX = evt.changedTouches[0].clientX;
+    clientY = evt.changedTouches[0].clientY;
+  } else {
+    clientX = evt.clientX;
+    clientY = evt.clientY;
+  }
+  return {
+    x: (clientX - rect.left) / rect.width * state.width,
+    y: (clientY - rect.top) / rect.height * state.height
+  };
+}
+
+function onPointerDown(evt) {
+  pointerDown = true;
+  evt.preventDefault();
+  const pos = getCanvasPos(evt);
+  handleBloom(pos.x, pos.y);
+}
+
+function onPointerMove(evt) {
+  if (!pointerDown) return;
+  // Continuous bloom while dragging for extra cascade
+  const pos = getCanvasPos(evt);
+  handleBloom(pos.x, pos.y);
+}
+
+function onPointerUp(evt) {
+  pointerDown = false;
+}
+
+// Throttle continuous drag blooms to avoid spam
+let lastDragTime = 0;
+
+function handleBloom(x, y) {
+  const now = performance.now();
+  if (pointerDown && (now - lastDragTime) < 60) return;
+  lastDragTime = now;
+
+  // Snap to nearest dormant bud if close
+  let snappedBud = null;
+  let minDist = Infinity;
+  for (const bud of state.buds) {
+    if (bud.triggered) continue;
+    const dx = bud.x - x;
+    const dy = bud.y - y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist < minDist) {
+      minDist = dist;
+      snappedBud = bud;
+    }
+  }
+  if (snappedBud && minDist < 18) {
+    snappedBud.triggered = true;
+    startBloom(snappedBud.x, snappedBud.y);
+  } else {
+    // Spawn bloom at click location
+    startBloom(x, y);
+    // Add a new dormant bud at this location for future chain potential
+    state.buds.push(new Bud(x, y));
+  }
+}
+
+function startBloom(x, y) {
+  const colorIdx = Math.floor(Math.random() * CONFIG.COLORS.length);
+  state.blooms.push(new Bloom(x, y, colorIdx));
+}
+
+/* ==================== WIND SYSTEM ==================== */
+
+function updateWind(dt) {
+  state.windAngle += dt * CONFIG.WIND_SHIFT_SPEED;
+  state.windX = Math.cos(state.windAngle) * CONFIG.WIND_SPEED;
+  state.windY = Math.sin(state.windAngle * 0.7) * CONFIG.WIND_SPEED * 0.4;
+}
+
+/* ==================== MAIN LOOP ==================== */
+
+let lastLoop = 0;
+
+function mainLoop(timestamp) {
+  const dt = (timestamp - lastLoop) / 1000;
+  lastLoop = timestamp;
+
+  // Clamp dt to handle tab-switching / lag spikes
+  const delta = Math.min(dt, 0.05);
+
+  update(delta);
+  render();
+
+  requestAnimationFrame(mainLoop);
+}
+
+function update(dt) {
+  updateWind(dt);
+
+  // Update buds (swell animation)
+  for (let i = state.buds.length - 1; i >= 0; i--) {
+    state.buds[i].update(dt);
+  }
+
+  // Update blooms
+  for (let i = state.blooms.length - 1; i >= 0; i--) {
+    state.blooms[i].update(dt);
+    if (state.blooms[i].isDead()) {
+      state.blooms.splice(i, 1);
+    }
+  }
+
+  // Update pollen
+  for (let i = state.pollen.length - 1; i >= 0; i--) {
+    const p = state.pollen[i];
+    p.x += p.vx + state.windX;
+    p.y += p.vy + state.windY + CONFIG.UPWARD_DRIFT;
+    p.vx *= CONFIG.DRAG;
+    p.vy *= CONFIG.DRAG;
+    p.life += dt;
+
+    // Check collision with dormant buds
+    checkBudCollision(p, p.x, p.y);
+
+    // Remove if expired or off-screen
+    if (p.life > CONFIG.POLLEN_LIFETIME ||
+        p.x < -5 || p.x > state.width + 5 ||
+        p.y < -5 || p.y > state.height + 5) {
+      state.pollen.splice(i, 1);
+      p.reset();
+      state.pollenPool.push(p);
+    }
+  }
+}
+
+function checkBudCollision(particle, x, y) {
+  for (const bud of state.buds) {
+    if (bud.triggered) continue;
+    const dx = bud.x - x;
+    const dy = bud.y - y;
+    const distSq = dx * dx + dy * dy;
+    if (distSq < CONFIG.BUD_DETECT_RADIUS * CONFIG.BUD_DETECT_RADIUS) {
+      bud.triggered = true;
+      // Recycle particle immediately
+      const idx = state.pollen.indexOf(particle);
+      if (idx > -1) {
+        state.pollen.splice(idx, 1);
+        particle.reset();
+        state.pollenPool.push(particle);
+      }
+      startBloom(bud.x, bud.y);
+      break;
+    }
+  }
+}
+
+function render() {
+  const ctx = state.ctx;
+  const dpr = state.dpr;
+
+  // Clear
+  ctx.clearRect(0, 0, state.canvas.width, state.canvas.height);
+
+  // Draw paper texture
+  drawPaperTexture(ctx, dpr);
+
+  // Draw dormant buds
+  state.buds.forEach(b => b.render(ctx, dpr));
+
+  // Draw pollen (before blooms so they appear to emanate from flowers)
+  state.pollen.forEach(p => renderPollen(p, ctx, dpr));
+
+  // Draw blooms on top
+  state.blooms.forEach(b => b.render(ctx, dpr));
+}
+
+function drawPaperTexture(ctx, dpr) {
+  const w = state.canvas.width;
+  const h = state.canvas.height;
+
+  // Base paper color
+  ctx.fillStyle = CONFIG.PAPER_COLORS[0];
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle paper grain — lightweight speckles with low alpha
+  ctx.globalAlpha = 0.04;
+  ctx.fillStyle = '#333';
+  for (let i = 0; i < 400; i++) {
+    const x = (Math.random() * w) | 0;
+    const y = (Math.random() * h) | 0;
+    ctx.fillRect(x, y, 1, 1);
+  }
+  ctx.globalAlpha = 1.0;
+}
+
+function renderPollen(p, ctx, dpr) {
+  const colors = CONFIG.COLORS[p.colorIdx];
+  ctx.save();
+  // Use source-over with alpha for visibility on paper background
+  ctx.globalAlpha = 0.75;
+  ctx.fillStyle = colors.c2;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.beginPath();
+  ctx.arc(p.x * dpr, p.y * dpr, 2.5 * dpr, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/* ==================== START ==================== */
+window.addEventListener('load', init);
+</script>
+</body>
+</html>
